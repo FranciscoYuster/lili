@@ -92,6 +92,21 @@ export function HarnessGeneratorDialog({
   const [marketplaceRepos, setMarketplaceRepos] = useState<Record<string, string>>({})
   const [plan, setPlan] = useState<HarnessPlanRow[]>([])
   const [result, setResult] = useState<HarnessWriteResult | null>(null)
+  const [wasOpen, setWasOpen] = useState(open)
+
+  // The dialog stays mounted between openings, so without this a reopen after a
+  // write lands on the "done" screen and the initialSection focus has no form to
+  // reach. Resetting during render (not in an effect) means the first frame of
+  // the new opening already shows the form, before Radix runs onOpenAutoFocus.
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) {
+      setPhase('form')
+      setError(null)
+      setResult(null)
+      setPlan([])
+    }
+  }
 
   const draftErrors = useMemo(
     () => new Map(drafts.map((draft) => [draft.id, validateMcpDraft(draft)])),
