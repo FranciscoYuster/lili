@@ -12,18 +12,15 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { RefreshCw, ShieldCheck, ShieldAlert, ShieldX, Server, Puzzle, Wand2 } from 'lucide-react'
+import { RefreshCw, Wand2 } from 'lucide-react'
 import { useAppStore } from '@/store'
 import { useTranslate } from '@/i18n/use-translate'
-import { joinPath } from '@/lib/path'
 import { cn } from '@/lib/utils'
 import { extractIpcErrorMessage } from '@/lib/ipc-error'
 import { useActiveSkillDiscoveryRuntimeTarget } from '@/hooks/use-active-skill-discovery-runtime-target'
 import { discoverSkillsForRuntimeTarget } from '@/runtime/skills/configuration/runtime-skills-client'
 import { loadMcpConfigInspections } from '@/runtime/mcp/configuration/mcp-config-inspection'
-import { readRuntimeFileContent } from '@/runtime/files/reads/runtime-file-read-client'
 import type { RuntimeFileOperationArgs } from '@/runtime/files/runtime-file-client-types'
-import type { McpServerSummary } from '../../../../shared/mcp-config'
 import type { DiscoveredSkill } from '../../../../shared/skills'
 import {
   buildHarnessSkillRows,
@@ -31,20 +28,32 @@ import {
   countLockedSkills,
   parseSkillsLock,
   projectSkillRows,
-  shortHash,
   SKILLS_LOCK_FILENAME,
-  type HarnessSkillRow,
-  type HarnessSkillStatus
+  type HarnessSkillRow
 } from './harness-lock'
-import { buildHarnessPluginRows, type HarnessPluginRow } from './harness-plugins'
+import {
+  buildHarnessPluginRows,
+  mergeSettingsPlugins,
+  type HarnessPluginRow
+} from './harness-plugins'
+import { PROJECT_SETTINGS_FILE, readProjectPlugins } from './harness-project-plugins'
+import { readHarnessFile } from './harness-generate'
 import { HarnessGeneratorDialog } from './HarnessGeneratorDialog'
+import type { HarnessGeneratorSection } from './harness-generator-focus'
+import { HarnessSection } from './HarnessSection'
+import { McpRowItem, PluginRowItem, SkillRowItem, type McpRow } from './harness-panel-rows'
+import {
+  loadHarnessSectionState,
+  saveHarnessSectionState,
+  type HarnessSectionKey
+} from './harness-section-state'
 import { basename } from '@/lib/path'
 
-type McpRow = McpServerSummary & { configLabel: string }
-
 type HarnessData = {
-  /** Plugins that put skills in front of this project's agents. */
+  /** Plugins that put skills in front of this project's agents, plus any the settings file enables. */
   plugins: HarnessPluginRow[]
+  /** Why `.claude/settings.json` could not be read, when it exists but is not usable JSON. */
+  pluginsIssue: string | null
   /** Every installed skill, project and global; the panel splits them for display. */
   skills: HarnessSkillRow[]
   /** The raw discovery, kept so the generator can name plugins without re-reading. */
@@ -55,22 +64,11 @@ type HarnessData = {
 
 const EMPTY_DATA: HarnessData = {
   plugins: [],
+  pluginsIssue: null,
   skills: [],
   discovered: [],
   mcp: [],
   hasLock: false
-}
-
-const STATUS_ICON: Record<HarnessSkillStatus, typeof ShieldCheck> = {
-  locked: ShieldCheck,
-  unlocked: ShieldAlert,
-  missing: ShieldX
-}
-
-const STATUS_CLASS: Record<HarnessSkillStatus, string> = {
-  locked: 'text-emerald-500',
-  unlocked: 'text-amber-500',
-  missing: 'text-rose-500'
 }
 
 export default function HarnessPanel(): React.JSX.Element {
@@ -86,6 +84,10 @@ export default function HarnessPanel(): React.JSX.Element {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [generatorOpen, setGeneratorOpen] = useState(false)
+  // Null for the wand: it opens the generator at the top, as it always did.
+  const [generatorSection, setGeneratorSection] = useState<HarnessGeneratorSection | null>(null)
+  // Kept here, not in the app store: it is a per-device habit with one reader.
+  const [openSections, setOpenSections] = useState(loadHarnessSectionState)
   const requestRef = useRef(0)
 
   const fileContext = useMemo((): RuntimeFileOperationArgs | null => {
@@ -106,31 +108,38 @@ export default function HarnessPanel(): React.JSX.Element {
       setError(null)
       try {
         // Each source fails on its own terms; one unreadable file must not blank the panel.
-        const [discovery, inspections, lockText] = await Promise.all([
+        const readTarget = { target: runtimeTarget, worktreeId: activeWorktreeId }
+        const [discovery, inspections, lockText, settingsText] = await Promise.all([
           discoverSkillsForRuntimeTarget(runtimeTarget, {
             cwd: worktreePath,
             worktreeId: activeWorktreeId,
             ...(refresh ? { refresh: true } : {})
           }).catch(() => null),
           loadMcpConfigInspections(worktreePath, fileContext).catch(() => []),
-          readRuntimeFileContent({
-            target: runtimeTarget,
-            worktreeId: activeWorktreeId ?? undefined,
-            filePath: joinPath(worktreePath, SKILLS_LOCK_FILENAME),
-            // Why both: a remote runtime resolves the read root-relative and ignores the absolute path.
-            relativePath: SKILLS_LOCK_FILENAME
-          })
-            .then((result) => (result.isBinary ? null : result.content))
-            .catch(() => null)
+          readHarnessFile(readTarget, worktreePath, SKILLS_LOCK_FILENAME),
+          readHarnessFile(readTarget, worktreePath, PROJECT_SETTINGS_FILE)
         ])
         if (generation !== requestRef.current) {
           return
         }
         const lock = parseSkillsLock(lockText)
+        const projectPlugins = readProjectPlugins(settingsText)
+        const found = discovery?.skills ?? []
         setData({
-          plugins: buildHarnessPluginRows(discovery?.skills ?? []),
-          skills: buildHarnessSkillRows(discovery?.skills ?? [], lock, worktreePath),
-          discovered: discovery?.skills ?? [],
+          plugins: mergeSettingsPlugins(
+            buildHarnessPluginRows(found),
+            found,
+            projectPlugins.enabled
+          ),
+          // Non-fatal: the discovered plugins still show, the line says what is missing.
+          pluginsIssue: projectPlugins.readable
+            ? null
+            : t(
+                'koder.harness.settingsUnreadable',
+                'No se pudo leer .claude/settings.json: solo se listan los plugins con skills descubiertas.'
+              ),
+          skills: buildHarnessSkillRows(found, lock, worktreePath),
+          discovered: found,
           mcp: inspections
             .filter((inspection) => inspection.exists)
             .flatMap((inspection) =>
@@ -164,6 +173,22 @@ export default function HarnessPanel(): React.JSX.Element {
   const projectSkills = useMemo(() => projectSkillRows(data.skills), [data.skills])
   const globalSkillCount = useMemo(() => countGlobalSkills(data.skills), [data.skills])
   const lockedCount = useMemo(() => countLockedSkills(projectSkills), [projectSkills])
+
+  const setSectionOpen = (key: HarnessSectionKey, open: boolean): void => {
+    const next = { ...openSections, [key]: open }
+    setOpenSections(next)
+    saveHarnessSectionState(next)
+  }
+
+  // Every `+` goes through the generator's read, plan, confirm, write flow; none
+  // writes a file itself, because a stray write into an existing AGENTS.md or
+  // .mcp.json is exactly what that flow exists to prevent.
+  const openGenerator = (section: HarnessGeneratorSection | 'skills' | null): void => {
+    // The generator has no skills section (it scaffolds the folder, asks nothing
+    // about skills), so the Skills `+` opens it with no target.
+    setGeneratorSection(section === 'skills' ? null : section)
+    setGeneratorOpen(true)
+  }
 
   if (!worktreePath) {
     return (
@@ -199,7 +224,7 @@ export default function HarnessPanel(): React.JSX.Element {
           type="button"
           className="rounded p-1 text-muted-foreground/70 transition-colors hover:text-foreground disabled:opacity-40"
           disabled={!fileContext}
-          onClick={() => setGeneratorOpen(true)}
+          onClick={() => openGenerator(null)}
           aria-label={t('koder.harness.generate.open', 'Crear el harness')}
         >
           <Wand2 className="size-3.5" />
@@ -219,90 +244,51 @@ export default function HarnessPanel(): React.JSX.Element {
       <div className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto">
         {/* Plugins first: they are the thing that installs skills, so reading
             them after the skills they shipped inverts cause and effect. */}
-        <Section label={t('koder.harness.plugins', 'Plugins')} count={data.plugins.length}>
-          {data.plugins.length === 0 ? (
-            <p className="px-3 py-1.5 text-[11px] text-muted-foreground/60 italic">
-              {t('koder.harness.noPlugins', 'Ningún plugin aporta skills a este proyecto.')}
-            </p>
-          ) : (
-            data.plugins.map((plugin) => (
-              <div key={plugin.label} className="flex items-start gap-2 px-3 py-1.5">
-                <Puzzle
-                  className={cn(
-                    'mt-0.5 size-3.5 shrink-0',
-                    plugin.anyInstalled ? 'text-emerald-500' : 'text-muted-foreground'
-                  )}
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[12px] text-foreground">{plugin.label}</p>
-                  <p className="truncate font-mono text-[10px] text-muted-foreground">
-                    {`${plugin.skillCount} skills`}
-                    {plugin.providers.length > 0 ? ` · ${plugin.providers.join(', ')}` : ''}
-                    {plugin.anyInstalled
-                      ? ''
-                      : ` · ${t('koder.harness.pluginNotInstalled', 'sin instalar')}`}
-                  </p>
-                </div>
-              </div>
-            ))
-          )}
-        </Section>
+        <HarnessSection
+          label={t('koder.harness.plugins', 'Plugins')}
+          count={data.plugins.length}
+          open={openSections.plugins}
+          onOpenChange={(open) => setSectionOpen('plugins', open)}
+          addLabel={t('koder.harness.addPlugin', 'Añadir un plugin')}
+          onAdd={() => openGenerator('plugins')}
+          addDisabled={!fileContext}
+          issue={data.pluginsIssue}
+        >
+          {data.plugins.map((plugin) => (
+            <PluginRowItem
+              key={`${plugin.settingsOnly ? 'settings' : 'found'}:${plugin.label}`}
+              plugin={plugin}
+            />
+          ))}
+        </HarnessSection>
 
-        <Section
+        <HarnessSection
           label={t('koder.harness.skills', 'Skills del proyecto')}
           count={projectSkills.length}
+          open={openSections.skills}
+          onOpenChange={(open) => setSectionOpen('skills', open)}
+          addLabel={t('koder.harness.addSkill', 'Añadir una skill')}
+          onAdd={() => openGenerator('skills')}
+          addDisabled={!fileContext}
         >
-          {projectSkills.map((row) => {
-            const Icon = STATUS_ICON[row.status]
-            const hash = shortHash(row.hash)
-            return (
-              <div key={row.key} className="flex items-start gap-2 px-3 py-1.5">
-                <Icon className={cn('mt-0.5 size-3.5 shrink-0', STATUS_CLASS[row.status])} />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[12px] text-foreground">{row.name}</p>
-                  <p className="truncate font-mono text-[10px] text-muted-foreground">
-                    {row.origin ?? '—'}
-                    {hash ? ` · ${hash}` : ''}
-                    {row.status === 'missing'
-                      ? ` · ${t('koder.harness.absent', 'en lock, no instalada')}`
-                      : row.status === 'unlocked'
-                        ? ` · ${t('koder.harness.unpinned', 'sin lock')}`
-                        : ''}
-                  </p>
-                </div>
-              </div>
-            )
-          })}
-        </Section>
-
-        <Section label={t('koder.harness.mcp', 'MCP')} count={data.mcp.length}>
-          {data.mcp.map((server) => (
-            <div
-              key={`${server.configLabel}:${server.name}`}
-              className="flex items-start gap-2 px-3 py-1.5"
-            >
-              <Server
-                className={cn(
-                  'mt-0.5 size-3.5 shrink-0',
-                  server.status === 'invalid'
-                    ? 'text-rose-500'
-                    : server.status === 'disabled'
-                      ? 'text-muted-foreground'
-                      : 'text-emerald-500'
-                )}
-              />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[12px] text-foreground">{server.name}</p>
-                <p className="truncate font-mono text-[10px] text-muted-foreground">
-                  {server.transport} · {server.url ?? server.command ?? server.configLabel}
-                </p>
-                {server.issue ? (
-                  <p className="truncate text-[10px] text-rose-400">{server.issue}</p>
-                ) : null}
-              </div>
-            </div>
+          {projectSkills.map((row) => (
+            <SkillRowItem key={row.key} row={row} />
           ))}
-        </Section>
+        </HarnessSection>
+
+        <HarnessSection
+          label={t('koder.harness.mcp', 'MCP')}
+          count={data.mcp.length}
+          open={openSections.mcp}
+          onOpenChange={(open) => setSectionOpen('mcp', open)}
+          addLabel={t('koder.harness.addMcp', 'Añadir un servidor MCP')}
+          onAdd={() => openGenerator('mcp')}
+          addDisabled={!fileContext}
+        >
+          {data.mcp.map((server) => (
+            <McpRowItem key={`${server.configLabel}:${server.name}`} server={server} />
+          ))}
+        </HarnessSection>
       </div>
 
       {/* The machine's own skills reach every project, so they are a footnote here, not a list. */}
@@ -330,6 +316,7 @@ export default function HarnessPanel(): React.JSX.Element {
         <HarnessGeneratorDialog
           open={generatorOpen}
           onOpenChange={setGeneratorOpen}
+          initialSection={generatorSection}
           context={fileContext}
           worktreePath={worktreePath}
           defaultProjectName={basename(worktreePath)}
@@ -338,24 +325,5 @@ export default function HarnessPanel(): React.JSX.Element {
         />
       ) : null}
     </div>
-  )
-}
-
-function Section({
-  label,
-  count,
-  children
-}: {
-  label: string
-  count: number
-  children: React.ReactNode
-}): React.JSX.Element {
-  return (
-    <section className="py-1">
-      <p className="px-3 py-1 text-[10px] font-medium tracking-wide text-muted-foreground/70 uppercase">
-        {label} · {count}
-      </p>
-      {count === 0 ? <p className="px-3 py-1.5 text-[11px] text-muted-foreground">—</p> : children}
-    </section>
   )
 }

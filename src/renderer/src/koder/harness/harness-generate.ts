@@ -42,7 +42,27 @@ export const HARNESS_PLAN_FILES = [
   PROJECT_SETTINGS_FILE
 ] as const
 
-type ReadTarget = { target: RuntimeFileOperationArgs['target']; worktreeId: string | null }
+export type ReadTarget = {
+  target: RuntimeFileOperationArgs['target']
+  worktreeId: string | null
+}
+
+/** One project file as text, or null when it is absent, binary or unreadable. */
+export async function readHarnessFile(
+  read: ReadTarget,
+  worktreePath: string,
+  relativePath: string
+): Promise<string | null> {
+  return readRuntimeFileContent({
+    target: read.target,
+    worktreeId: read.worktreeId ?? undefined,
+    filePath: joinPath(worktreePath, relativePath),
+    // Why both: a remote runtime resolves the read root-relative and ignores the absolute path.
+    relativePath
+  })
+    .then((result) => (result.isBinary ? null : result.content))
+    .catch(() => null)
+}
 
 /**
  * A failed read comes back as absent, which is the one wrong answer that is also
@@ -54,18 +74,10 @@ export async function readExistingHarness(
   worktreePath: string
 ): Promise<ExistingHarnessFile[]> {
   return Promise.all(
-    HARNESS_PLAN_FILES.map(async (relativePath): Promise<ExistingHarnessFile> => {
-      const content = await readRuntimeFileContent({
-        target: read.target,
-        worktreeId: read.worktreeId ?? undefined,
-        filePath: joinPath(worktreePath, relativePath),
-        // Why both: a remote runtime resolves the read root-relative and ignores the absolute path.
-        relativePath
-      })
-        .then((result) => (result.isBinary ? null : result.content))
-        .catch(() => null)
-      return { relativePath, content }
-    })
+    HARNESS_PLAN_FILES.map(async (relativePath): Promise<ExistingHarnessFile> => ({
+      relativePath,
+      content: await readHarnessFile(read, worktreePath, relativePath)
+    }))
   )
 }
 

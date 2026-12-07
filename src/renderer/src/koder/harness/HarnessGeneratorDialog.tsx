@@ -15,7 +15,7 @@
  * in git history survives its own deletion.
  */
 
-import { useCallback, useId, useMemo, useState } from 'react'
+import { useCallback, useId, useMemo, useRef, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -43,12 +43,15 @@ import { McpSection, PluginsSection } from './harness-generator-sections'
 import { installedPluginRows } from './harness-plugin-identity'
 import { isMarketplaceRepo, pluginInstallCommands } from './harness-project-plugins'
 import { actionLabel, reasonLabel } from './harness-generator-labels'
+import { focusGeneratorSection, type HarnessGeneratorSection } from './harness-generator-focus'
 
 type Phase = 'form' | 'plan' | 'done'
 
 export type HarnessGeneratorDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Section to scroll to and focus on open; null or absent opens at the top. */
+  initialSection?: HarnessGeneratorSection | null
   context: RuntimeFileOperationArgs
   worktreePath: string
   /** Repository folder name, used as the default project name. */
@@ -67,6 +70,7 @@ export type HarnessGeneratorDialogProps = {
 export function HarnessGeneratorDialog({
   open,
   onOpenChange,
+  initialSection = null,
   context,
   worktreePath,
   defaultProjectName,
@@ -75,6 +79,8 @@ export function HarnessGeneratorDialog({
 }: HarnessGeneratorDialogProps): React.JSX.Element {
   const t = useTranslate()
   const fieldId = useId()
+  const mcpSectionRef = useRef<HTMLDivElement>(null)
+  const pluginsSectionRef = useRef<HTMLDivElement>(null)
   const [phase, setPhase] = useState<Phase>('form')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -180,7 +186,17 @@ export function HarnessGeneratorDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
+      <DialogContent
+        className="max-w-xl"
+        onOpenAutoFocus={(event) => {
+          const target = initialSection === 'mcp' ? mcpSectionRef : pluginsSectionRef
+          // Radix would otherwise focus the first field and undo the landing. The
+          // refs are null once past the form phase, which falls back to its default.
+          if (initialSection && focusGeneratorSection(target.current)) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t('koder.harness.generate.title', 'Crear el harness')}</DialogTitle>
           <DialogDescription>
@@ -224,26 +240,30 @@ export function HarnessGeneratorDialog({
               onChange={setStack}
             />
 
-            <McpSection
-              t={t}
-              fieldId={fieldId}
-              drafts={drafts}
-              errorsFor={(id) => draftErrors.get(id) ?? []}
-              onPatch={patch}
-              onChange={setDrafts}
-            />
+            <div ref={mcpSectionRef}>
+              <McpSection
+                t={t}
+                fieldId={fieldId}
+                drafts={drafts}
+                errorsFor={(id) => draftErrors.get(id) ?? []}
+                onPatch={patch}
+                onChange={setDrafts}
+              />
+            </div>
 
-            <PluginsSection
-              t={t}
-              fieldId={fieldId}
-              available={availablePlugins}
-              selected={selectedPlugins}
-              repos={marketplaceRepos}
-              onToggle={togglePlugin}
-              onRepo={(marketplace, repo) =>
-                setMarketplaceRepos((current) => ({ ...current, [marketplace]: repo }))
-              }
-            />
+            <div ref={pluginsSectionRef}>
+              <PluginsSection
+                t={t}
+                fieldId={fieldId}
+                available={availablePlugins}
+                selected={selectedPlugins}
+                repos={marketplaceRepos}
+                onToggle={togglePlugin}
+                onRepo={(marketplace, repo) =>
+                  setMarketplaceRepos((current) => ({ ...current, [marketplace]: repo }))
+                }
+              />
+            </div>
           </div>
         ) : null}
 

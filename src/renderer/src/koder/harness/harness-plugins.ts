@@ -5,11 +5,15 @@
  * source: a discovered skill carries `sourceKind: 'plugin'` and the label of the
  * plugin that installed it, so grouping by that label is the whole join.
  *
- * The honest limit, and the panel says it out loud: this finds plugins that
+ * The honest limit, and the panel says it out loud: discovery finds plugins that
  * ship skills. A plugin that contributes only an MCP server, a command or a
- * panel installs nothing under a skills root and cannot appear here. Counting
- * it as absent would be a lie; counting what we can see is not.
+ * panel installs nothing under a skills root and cannot appear from it. So the
+ * project's own `enabledPlugins` is joined in (`mergeSettingsPlugins`): a plugin
+ * the repository turns on is listed even when discovery sees nothing of it,
+ * marked as such rather than passed off as one that ships skills.
  */
+
+import { installedPluginRows } from './harness-plugin-identity'
 
 export type HarnessPluginRow = {
   /** The plugin's label as discovery reported it; also the group key. */
@@ -20,6 +24,10 @@ export type HarnessPluginRow = {
   anyInstalled: boolean
   /** Agent roots it reached, so a Codex-only plugin is visible as such. */
   providers: string[]
+  /** `plugin@marketplace`, set by `mergeSettingsPlugins` when it could be recovered. */
+  reference?: string
+  /** True when only `enabledPlugins` names it: enabled on paper, no skills seen. */
+  settingsOnly?: boolean
 }
 
 type PluginSkillLike = {
@@ -62,6 +70,48 @@ export function buildHarnessPluginRows(
   return [...byLabel.values()].sort(
     (left, right) => right.skillCount - left.skillCount || left.label.localeCompare(right.label)
   )
+}
+
+/**
+ * Discovery rows plus the plugins `.claude/settings.json` enables that
+ * discovery never saw. Both sources are matched on the `plugin@marketplace`
+ * reference, which is the key `enabledPlugins` uses, so a plugin present in
+ * both is one row, not two.
+ *
+ * The join is exact on purpose: a discovered plugin whose path does not run
+ * through a plugin cache has no recoverable reference, and guessing one from its
+ * label would hide a real settings-only plugin behind a lookalike.
+ */
+export function mergeSettingsPlugins(
+  rows: readonly HarnessPluginRow[],
+  skills: Parameters<typeof installedPluginRows>[0],
+  enabled: readonly string[]
+): HarnessPluginRow[] {
+  const installed = installedPluginRows(skills)
+  const seen = new Set(installed.map((row) => row.reference))
+  const referenceByLabel = new Map<string, string>()
+  for (const row of installed) {
+    // First wins: two marketplaces can share a label, and `rows` holds one per label.
+    if (!referenceByLabel.has(row.label)) {
+      referenceByLabel.set(row.label, row.reference)
+    }
+  }
+  const discovered = rows.map((row) => {
+    const reference = referenceByLabel.get(row.label)
+    return reference ? { ...row, reference } : row
+  })
+  const settingsOnly = [...new Set(enabled)]
+    .filter((reference) => !seen.has(reference))
+    .sort((left, right) => left.localeCompare(right))
+    .map((reference): HarnessPluginRow => ({
+      label: reference,
+      skillCount: 0,
+      anyInstalled: false,
+      providers: [],
+      reference,
+      settingsOnly: true
+    }))
+  return [...discovered, ...settingsOnly]
 }
 
 export function countPluginSkills(rows: readonly HarnessPluginRow[]): number {
