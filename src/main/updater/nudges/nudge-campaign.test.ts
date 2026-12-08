@@ -8,61 +8,53 @@ vi.mock('electron', () => ({
   net: { fetch: netFetchMock }
 }))
 
-import { fetchNudge, versionMatchesRange } from './nudge-campaign'
+import { fetchNudge, parseNudgeConfig, versionMatchesRange } from './nudge-campaign'
 
 describe('updater-nudge', () => {
   beforeEach(() => {
     netFetchMock.mockReset()
   })
 
-  describe('fetchNudge', () => {
-    it('returns null for a null response', async () => {
-      netFetchMock.mockResolvedValue({
-        ok: true,
-        json: async () => null
-      })
-
-      await expect(fetchNudge()).resolves.toBeNull()
+  describe('parseNudgeConfig', () => {
+    it('returns null for a null response', () => {
+      expect(parseNudgeConfig(null)).toBeNull()
     })
 
-    it('returns null when id is missing', async () => {
-      netFetchMock.mockResolvedValue({
-        ok: true,
-        json: async () => ({ minVersion: '1.0.0' })
-      })
-
-      await expect(fetchNudge()).resolves.toBeNull()
+    it('returns null when id is missing', () => {
+      expect(parseNudgeConfig({ minVersion: '1.0.0' })).toBeNull()
     })
 
-    it('returns null when neither version endpoint is present', async () => {
-      netFetchMock.mockResolvedValue({
-        ok: true,
-        json: async () => ({ id: 'campaign-1' })
-      })
-
-      await expect(fetchNudge()).resolves.toBeNull()
+    it('returns null when neither version endpoint is present', () => {
+      expect(parseNudgeConfig({ id: 'campaign-1' })).toBeNull()
     })
 
-    it('returns null when minVersion is invalid', async () => {
-      netFetchMock.mockResolvedValue({
-        ok: true,
-        json: async () => ({ id: 'campaign-1', minVersion: 'not-a-version' })
-      })
-
-      await expect(fetchNudge()).resolves.toBeNull()
+    it('returns null when minVersion is invalid', () => {
+      expect(parseNudgeConfig({ id: 'campaign-1', minVersion: 'not-a-version' })).toBeNull()
     })
 
-    it('returns null when the configured range is inverted', async () => {
-      netFetchMock.mockResolvedValue({
-        ok: true,
-        json: async () => ({
+    it('returns null when the configured range is inverted', () => {
+      expect(
+        parseNudgeConfig({
           id: 'campaign-1',
           minVersion: '1.2.0',
           maxVersion: '1.1.0'
         })
-      })
+      ).toBeNull()
+    })
 
+    it('accepts a well-formed campaign', () => {
+      expect(parseNudgeConfig({ id: ' campaign-1 ', minVersion: '1.0.0' })).toEqual({
+        id: 'campaign-1',
+        minVersion: '1.0.0',
+        maxVersion: undefined
+      })
+    })
+  })
+
+  describe('fetchNudge', () => {
+    it('never contacts a remote feed in the fork', async () => {
       await expect(fetchNudge()).resolves.toBeNull()
+      expect(netFetchMock).not.toHaveBeenCalled()
     })
   })
 

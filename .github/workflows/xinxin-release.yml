@@ -1,0 +1,97 @@
+# Release build of 信心 for macOS (Apple Silicon), fork-only.
+#
+# Builds an unsigned, un-notarized arm64 dmg + zip + latest-mac.yml on a GitHub-hosted
+# runner and attaches them to the GitHub Release for the tag. Needs no secrets beyond
+# GITHUB_TOKEN. The packaged app's update feed is this repository's latest release.
+name: 信心 release (macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (must equal v<package.json version>)'
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: xinxin-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release-mac:
+    if: github.repository == 'FranciscoYuster/lili'
+    runs-on: macos-14
+    timeout-minutes: 90
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      NODE_OPTIONS: --max-old-space-size=4096
+      # No Developer ID certificate: skip signing discovery instead of failing or hanging on a keychain lookup.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Check the tag matches package.json
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::Tag $TAG does not match package.json version $version"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # The mobile web bundle refuses to build from the root install alone.
+      - name: Install mobile dependencies
+        run: pnpm -C mobile install --frozen-lockfile
+
+      - name: Build app and native helpers
+        run: |
+          pnpm run build:desktop:assets
+          pnpm run build:computer-macos
+          pnpm run build:keyboard-layout-macos
+          pnpm run build:process-footprint-macos
+          pnpm run build:notification-status-macos
+          pnpm run ensure:electron-runtime
+
+      - name: Package dmg and zip
+        env:
+          ORCA_BUILD_COMMIT: ${{ github.sha }}
+        run: pnpm exec electron-builder --config config/electron-builder.config.cjs --mac dmg zip --arm64 --publish never
+
+      - name: Check the release assets
+        run: |
+          ls -l dist
+          for pattern in '*.dmg' '*-mac.zip' 'latest-mac.yml'; do
+            if ! compgen -G "dist/$pattern" >/dev/null; then
+              echo "::error::dist/ has no $pattern"
+              exit 1
+            fi
+          done
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          assets=(dist/*.dmg dist/*-mac.zip dist/*-mac.zip.blockmap dist/*.dmg.blockmap dist/latest-mac.yml)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" --verify-tag --title "信心 ${TAG#v}" --generate-notes
+          fi
