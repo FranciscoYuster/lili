@@ -608,6 +608,9 @@ module.exports = {
     icon: 'resources/build/icon.icns',
     entitlements: 'resources/build/entitlements.mac.plist',
     entitlementsInherit: 'resources/build/entitlements.mac.plist',
+    // ASCII installer names: GitHub strips non-ASCII from asset names, which would break the
+    // zip url latest-mac.yml records for the updater. dmg.artifactName below still wins for the dmg.
+    artifactName: 'xinxin-${version}-${arch}-mac.${ext}',
     ...(isMacRelease
       ? { sign: resolve(__dirname, './scripts/desktop-distribution/macos/sign-mac-app.mjs') }
       : {}),
