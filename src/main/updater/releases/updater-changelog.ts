@@ -1,6 +1,7 @@
 import { net } from 'electron'
 import type { ChangelogData } from '../../../shared/update-status-types'
 import { compareVersions } from './updater-fallback'
+import { RELEASES_PAGE_URL } from './updater-release-repo'
 
 type ChangelogEntry = {
   version: string
@@ -10,7 +11,11 @@ type ChangelogEntry = {
   releaseNotesUrl: string
 }
 
-const CHANGELOG_URL = 'https://onorca.dev/changelog'
+const CHANGELOG_URL = RELEASES_PAGE_URL
+// The fork has no changelog feed: upstream's highlights describe Orca releases, not
+// 信心. Keep the logic so upstream merges stay clean; point this at a fork-owned
+// JSON document to re-enable the "what's new" card.
+const CHANGELOG_FEED_URL: string | null = null
 
 function isValidEntry(entry: ChangelogEntry): boolean {
   return (
@@ -29,7 +34,10 @@ export async function fetchChangelog(
   incomingVersion: string,
   localVersion: string
 ): Promise<ChangelogData | null> {
-  const res = await net.fetch('https://onorca.dev/whats-new/changelog.json', {
+  if (!CHANGELOG_FEED_URL) {
+    return null
+  }
+  const res = await net.fetch(CHANGELOG_FEED_URL, {
     signal: AbortSignal.timeout(5000)
   })
   if (!res.ok) {
